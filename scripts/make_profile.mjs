@@ -1,10 +1,7 @@
-// Generates every SVG the profile README uses: the hero that lints itself, the project tiles and
-// the sponsor row. All text is outlined, so nothing depends on the viewer's fonts, and everything
-// animates with CSS or SMIL, which GitHub leaves alone inside an <img>.
-//
-//   cd scripts && npm install && node make_profile.mjs
-//
-// Numbers go stale, so they live here. Change them and run it again.
+// Rebuild the profile from the public projects with Node 22 or later.
+// cd scripts && npm ci && npm run build
+// Artwork is cached locally. Star milestones are fetched afresh on every build.
+// npm run build -- --sponsors refreshes sponsor images separately.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,8 +14,19 @@ const CACHE = path.join(HERE, '.cache');
 fs.mkdirSync(OUT, { recursive: true });
 fs.mkdirSync(CACHE, { recursive: true });
 
-const STATS = { taste: '107k', installs: '5.2M', tastecode: '433', earshot: '3.4k', cinetic: '945' };
 const RAW = 'https://raw.githubusercontent.com/Leonxlnx';
+
+async function milestone(repo) {
+  const res = await fetch(`https://api.github.com/repos/Leonxlnx/${repo}`);
+  if (!res.ok) throw new Error(`Reading stars for ${repo}: HTTP ${res.status}`);
+  const count = (await res.json()).stargazers_count;
+  if (!Number.isInteger(count)) throw new Error(`Missing star count for ${repo}`);
+  // Round down. Each milestone stays true between updates.
+  if (count >= 10000) return Math.floor(count / 1000) + 'k+';
+  if (count >= 1000) return Math.floor(count / 100) / 10 + 'k+';
+  if (count >= 100) return Math.floor(count / 100) * 100 + '+';
+  return Math.floor(count / 10) * 10 + '+';
+}
 
 const font = (pkg, file) => {
   const b = fs.readFileSync(path.join(HERE, 'node_modules', '@fontsource', pkg, 'files', file));
@@ -26,7 +34,6 @@ const font = (pkg, file) => {
 };
 const SANS = font('geist-sans', 'geist-sans-latin-500-normal.woff');
 const BOLD = font('geist-sans', 'geist-sans-latin-600-normal.woff');
-const MONO = font('geist-mono', 'geist-mono-latin-500-normal.woff');
 
 // Outlined text. `track` is letter spacing in px, `anchor` is start, middle or end.
 const width = (f, s, size, track = 0) => f.getAdvanceWidth(s, size) + track * (s.length - 1);
@@ -35,58 +42,42 @@ function d(f, s, x, y, size, { anchor = 'start', track = 0 } = {}) {
   const x0 = anchor === 'end' ? x - w : anchor === 'middle' ? x - w / 2 : x;
   return f.getPath(s, x0, y, size, { letterSpacing: track / size }).toPathData(size > 30 ? 1 : 2);
 }
-const text = (f, s, x, y, size, fill, o = {}) => `<path fill="${fill}" d="${d(f, s, x, y, size, o)}"${o.cls ? ` class="${o.cls}"` : ''}/>`;
+const text = (f, s, x, y, size, fill, o = {}) =>
+  `<path fill="${fill}" d="${d(f, s, x, y, size, o)}"${o.cls ? ` class="${o.cls}"` : ''}/>`;
 
-// A timeline on one clock. Each element gets its own @keyframes, written in seconds.
-function clock(T) {
-  const rules = [];
-  let n = 0;
-  return {
-    css: () => rules.join(''),
-    // stops: [[seconds, {o, t}, easing?], ...]; the element holds its first and last stop.
-    anim(stops, extra = '') {
-      const id = `a${n++}`;
-      const frames = stops.map(([t, p, ease]) => {
-        const body = [p.o !== undefined && `opacity:${p.o}`, p.t && `transform:${p.t}`, ease && `animation-timing-function:${ease}`].filter(Boolean).join(';');
-        return `${+(t / T * 100).toFixed(3)}%{${body}}`;
-      });
-      const first = stops[0][1];
-      const last = stops[stops.length - 1][1];
-      if (stops[0][0] > 0) frames.unshift(`0%{${first.o !== undefined ? `opacity:${first.o};` : ''}${first.t ? `transform:${first.t}` : ''}}`);
-      frames.push(`100%{${last.o !== undefined ? `opacity:${last.o};` : ''}${last.t ? `transform:${last.t}` : ''}}`);
-      rules.push(`@keyframes ${id}{${frames.join('')}}.${id}{animation:${id} ${T}s linear both;${extra}}`);
-      return id;
-    },
-  };
-}
-
-const OUT_EASE = 'cubic-bezier(.2,.8,.2,1)';
-const IN_EASE = 'cubic-bezier(.6,0,.9,.3)';
-
-/* ------------------------------------------------------------------ hero */
-
-// A terminal in the style of a coding agent CLI. It opens on a warp through ASCII stars with a
-// torus knot rushing up out of the depth, then the welcome panel draws itself and the knot lands
-// in it, where it keeps turning. The resting state is the finished terminal.
-
-const ART = { cols: 40, rows: 18, size: 9.6, frames: 60, loop: 5 };
+// The same spinning ASCII knot as the original terminal. Keep the name and
+// location visible from the first frame, even when animations are disabled.
+const ART = { cols: 52, rows: 30, size: 8.6, frames: 72, loop: 6 };
 const RAMP = '.,-~:;=!*#$@';
 
 function knotFrames() {
   const { cols, rows, frames } = ART;
   const aspect = 0.6; // a Geist Mono cell is 0.6em wide and 1em tall here
-  const p = 2, q = 3, tube = 0.42, K2 = 7.2, K1 = 15.4;
+  const p = 2,
+    q = 3,
+    tube = 0.42,
+    K2 = 7.2,
+    K1 = 20.7;
   const curve = (t) => {
     const r = Math.cos(q * t) + 2.1;
     return [r * Math.cos(p * t), r * Math.sin(p * t), -Math.sin(q * t) * 1.15];
   };
   const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-  const norm = (v) => { const l = Math.hypot(...v); return [v[0] / l, v[1] / l, v[2] / l]; };
-  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const norm = (v) => {
+    const l = Math.hypot(...v);
+    return [v[0] / l, v[1] / l, v[2] / l];
+  };
+  const cross = (a, b) => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
 
   // Sample the tube once, with a Frenet frame along the curve.
   const pts = [];
-  const U = 1500, V = 44, e = 1e-3;
+  const U = 1500,
+    V = 44,
+    e = 1e-3;
   for (let i = 0; i < U; i++) {
     const t = (i / U) * Math.PI * 2;
     const c = curve(t);
@@ -96,7 +87,11 @@ function knotFrames() {
     const B = cross(T, N);
     for (let j = 0; j < V; j++) {
       const a = (j / V) * Math.PI * 2;
-      const n = [N[0] * Math.cos(a) + B[0] * Math.sin(a), N[1] * Math.cos(a) + B[1] * Math.sin(a), N[2] * Math.cos(a) + B[2] * Math.sin(a)];
+      const n = [
+        N[0] * Math.cos(a) + B[0] * Math.sin(a),
+        N[1] * Math.cos(a) + B[1] * Math.sin(a),
+        N[2] * Math.cos(a) + B[2] * Math.sin(a),
+      ];
       pts.push([c[0] + tube * n[0], c[1] + tube * n[1], c[2] + tube * n[2], ...n]);
     }
   }
@@ -107,11 +102,22 @@ function knotFrames() {
   // per loop is seamless; tilt and yaw wobble on the same period to show its depth.
   for (let f = 0; f < frames; f++) {
     const A = (f / frames) * Math.PI * 2;
-    const spin = A / 3, tilt = 0.62 + 0.28 * Math.sin(A), yaw = 0.38 * Math.sin(A + 1.2);
-    const [cs, ss, ct, st, cy, sy] = [Math.cos(spin), Math.sin(spin), Math.cos(tilt), Math.sin(tilt), Math.cos(yaw), Math.sin(yaw)];
+    const spin = A / 3,
+      tilt = 0.62 + 0.28 * Math.sin(A),
+      yaw = 0.38 * Math.sin(A + 1.2);
+    const [cs, ss, ct, st, cy, sy] = [
+      Math.cos(spin),
+      Math.sin(spin),
+      Math.cos(tilt),
+      Math.sin(tilt),
+      Math.cos(yaw),
+      Math.sin(yaw),
+    ];
     const rot = (x, y, z) => {
-      const x1 = x * cs - y * ss, y1 = x * ss + y * cs; // spin about the knot's axis
-      const y2 = y1 * ct - z * st, z2 = y1 * st + z * ct; // tilt about x
+      const x1 = x * cs - y * ss,
+        y1 = x * ss + y * cs; // spin about the knot's axis
+      const y2 = y1 * ct - z * st,
+        z2 = y1 * st + z * ct; // tilt about x
       return [x1 * cy + z2 * sy, y2, -x1 * sy + z2 * cy]; // yaw about y
     };
     const zbuf = new Float32Array(cols * rows);
@@ -148,11 +154,17 @@ function frameText(lines, cls, style) {
     const lead = line.length - line.trimStart().length;
     const s = line.trim();
     if (!s) return;
-    let runs = '', cur = null, buf = '';
+    let runs = '',
+      cur = null,
+      buf = '';
     for (const ch of s) {
       const t = ch === ' ' ? cur : tone(ch);
-      if (t !== cur && buf) { runs += `<tspan class="${cur}">${esc(buf)}</tspan>`; buf = ''; }
-      cur = t; buf += ch;
+      if (t !== cur && buf) {
+        runs += `<tspan class="${cur}">${esc(buf)}</tspan>`;
+        buf = '';
+      }
+      cur = t;
+      buf += ch;
     }
     if (buf) runs += `<tspan class="${cur}">${esc(buf)}</tspan>`;
     body += `<tspan x="${(lead * adv).toFixed(1)}" y="${((r + 1) * size - 2).toFixed(1)}">${runs}</tspan>`;
@@ -161,125 +173,58 @@ function frameText(lines, cls, style) {
 }
 
 function hero() {
-  const W = 846, H = 378, L = 5, R = 841, TOP = 30;
-  const c = clock(5);
-  const C = { screen: '#0c0c0c', bar: '#161616', ink: '#ededed', soft: '#a1a1a1', dim: '#6b6b6b', line: '#3a3a3a' };
-  const mono = (s) => fs.readFileSync(path.join(HERE, 'node_modules', '@fontsource', 'geist-mono', 'files', `geist-mono-latin-${s}-normal.woff2`)).toString('base64');
-  const BOX = { x: 24, y: 46, w: 798, h: 248 };
-  const DIV = 330;
-  const show = (at, from = 'translateY(4px)') => c.anim([[at, { o: 0, t: from }, 'cubic-bezier(.2,.8,.2,1)'], [at + 0.22, { o: 1, t: 'none' }]]);
-  const t = (x, y, s, fill, size = 13, extra = '') => `<text x="${x}" y="${y}" font-size="${size}" fill="${fill}"${extra}>${esc(s)}</text>`;
+  const { cols, rows, size, frames, loop } = ART;
+  const mono = fs
+    .readFileSync(
+      path.join(
+        HERE,
+        'node_modules',
+        '@fontsource',
+        'geist-mono',
+        'files',
+        'geist-mono-latin-500-normal.woff2',
+      ),
+    )
+    .toString('base64');
+  const duration = (100 / frames).toFixed(4);
+  const art = knotFrames()
+    .map((lines, i) =>
+      frameText(lines, i ? 'f' : 'f first', `animation-delay:${(loop * (i / frames - 1)).toFixed(4)}s`),
+    )
+    .join('');
+  const x = 628 - cols * size * 0.3,
+    y = 94 - (rows * size) / 2;
 
-  // Art: frames swap on a loop that starts at load and never stops.
-  const frames = knotFrames();
-  const dt = ART.loop / ART.frames;
-  const art = frames.map((lines, i) => frameText(lines, i ? 'f' : 'f f0', `animation-delay:${(-(ART.loop - i * dt)).toFixed(3)}s`)).join('');
-  const artW = ART.cols * ART.size * 0.6, artH = ART.rows * ART.size;
-  const small = 1, big = 1.8, cx = W / 2, cy = (H + 8) / 2;
-  const slotX = BOX.x + (DIV - BOX.x) / 2 - (artW * small) / 2, slotY = BOX.y + 40;
-  const at = (x, y, s) => `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) scale(${s})`;
-  const centre = at(cx - (artW * big) / 2, cy - (artH * big) / 2, big);
-  const deep = at(cx - (artW * 0.04) / 2, cy - (artH * 0.04) / 2, 0.04);
-  const land = at(slotX, slotY, small);
-  const knot = c.anim([
-    [0.45, { o: 0, t: deep }, 'cubic-bezier(.16,1,.3,1)'],
-    [1.7, { o: 1, t: centre }],
-    [3.2, { o: 1, t: centre }, 'cubic-bezier(.7,0,.25,1)'],
-    [3.95, { o: 1, t: land }],
-  ], 'transform-origin:0 0');
+  // Sparse, deterministic pinpoints behind the knot.
+  let seed = 321;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const stars = Array.from({ length: 360 }, () => {
+    const sx = 288 + 560 * random(),
+      sy = 220 * random();
+    const r = (0.32 + 0.81 * random() ** 3).toFixed(2);
+    const opacity = (Math.min(1, (sx - 288) / 200) * (0.12 + 0.6 * random() ** 3)).toFixed(2);
+    return `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${r}" opacity="${opacity}"/>`;
+  }).join('');
 
-  // Warp: characters streaming out of the centre, turned along their path and stretched as they
-  // pass, so the dashes read as streaks.
-  let rnd = 7;
-  const rand = () => ((rnd = (rnd * 16807) % 2147483647) / 2147483647);
-  let stars = '', starCss = '';
-  for (let i = 0; i < 90; i++) {
-    const a = rand() * Math.PI * 2, reach = 360 + rand() * 260;
-    const dx = Math.cos(a) * reach, dy = Math.sin(a) * reach * 0.62;
-    const deg = (Math.atan2(dy, dx) * 180 / Math.PI).toFixed(0);
-    const dur = 0.5 + rand() * 0.55, delay = 0.1 + rand() * dur;
-    const streak = i % 3 !== 0;
-    const ch = streak ? '-' : ['.', '+', '*'][i % 9 === 0 ? 2 : i % 2];
-    const end = streak ? 'scale(5,1.1)' : 'scale(2.4)';
-    starCss += `@keyframes w${i}{0%{opacity:0;transform:translate(${cx}px,${cy}px) rotate(${deg}deg) scale(.3)}30%{opacity:1}100%{opacity:0;transform:translate(${(cx + dx).toFixed(0)}px,${(cy + dy).toFixed(0)}px) rotate(${deg}deg) ${end}}}.w${i}{animation:w${i} ${dur.toFixed(2)}s cubic-bezier(.6,0,1,.5) ${delay.toFixed(2)}s ${Math.ceil((3.1 - delay) / dur)} both}`;
-    stars += `<text class="w${i}" font-size="14" text-anchor="middle" fill="${i % 4 ? C.soft : C.ink}">${ch}</text>`;
-  }
-  const warp = c.anim([[0, { o: 1 }], [2.8, { o: 1 }], [3.2, { o: 0 }]]);
-
-  // Window chrome.
-  const chrome = c.anim([[2.85, { o: 0 }], [3.15, { o: 1 }]]);
-  const dots = [0, 1, 2].map((i) => `<circle cx="${L + 20 + i * 18}" cy="15" r="5.5" fill="#3a3a3a"/>`).join('');
-  const titlebar = `<g class="${chrome}"><path d="M${L} 12a12 12 0 0 1 12-12h${R - L - 24}a12 12 0 0 1 12 12v${TOP - 12}H${L}z" fill="${C.bar}"/>${dots}${t(W / 2, 19.5, '~/Leonxlnx', C.dim, 12, ' text-anchor="middle"')}</g>`;
-
-  // Welcome panel, its border drawn in.
-  const label = 'Leonxlnx';
-  const labelW = label.length * 13 * 0.6 + 14;
-  const panel = `<rect x="${BOX.x}" y="${BOX.y}" width="${BOX.w}" height="${BOX.h}" rx="8" fill="none" stroke="${C.line}" stroke-width="1.2" pathLength="1" class="dr"/>
-<g class="${show(3.55, 'none')}"><rect x="${BOX.x + 14}" y="${BOX.y - 8}" width="${labelW}" height="16" fill="${C.screen}"/>${t(BOX.x + 21, BOX.y + 4.5, label, C.soft, 13)}</g>
-<path d="M${DIV} ${BOX.y + 22}V${BOX.y + BOX.h - 22}" stroke="${C.line}" stroke-width="1.2" class="${show(3.6, 'scaleY(0)')}" style="transform-origin:${DIV}px ${BOX.y + BOX.h / 2}px"/>`;
-
-  // Left column: name above the knot, the folder below it.
-  const leftMid = BOX.x + (DIV - BOX.x) / 2;
-  const left = `<g class="${show(3.9)}">${t(leftMid, BOX.y + 30, 'Leon Lin', C.ink, 14.5, ' text-anchor="middle" font-weight="700"')}</g>
-<g class="${show(4.0)}">${t(leftMid, BOX.y + BOX.h - 18, 'Munich, Germany', C.dim, 12.5, ' text-anchor="middle"')}</g>`;
-
-  // Right column: what he does, the tools, where to find him.
-  const RX = DIV + 24;
-  const rows = [
-    ['About', 'h'],
-    ['Builds tools for AI coding agents.', 'b'],
-    ['Renders worlds, films and sound in code.', 'b'],
-    [null, 'rule'],
-    ['Stack', 'h'],
-    ['TypeScript · three.js · WebGPU · GLSL · Python', 's'],
-    [null, 'gap'],
-    ['Elsewhere', 'h'],
-    ['leonlin.de · x.com/lexnlin · hello@tasteskill.dev', 's'],
-  ];
-  let y = BOX.y + 34, right = '';
-  rows.forEach(([s, kind], i) => {
-    const when = 3.95 + i * 0.055;
-    if (kind === 'rule') { right += `<path d="M${RX} ${y - 6}H${BOX.x + BOX.w - 24}" stroke="${C.line}" stroke-width="1" class="${show(when, 'scaleX(0)')}" style="transform-origin:${RX}px 0"/>`; y += 22; return; }
-    if (kind === 'gap') { y += 8; return; }
-    const fill = kind === 'h' ? C.ink : kind === 'b' ? C.soft : C.soft;
-    right += `<g class="${show(when)}">${t(RX, y, s, fill, 13, kind === 'h' ? ' font-weight="700"' : '')}</g>`;
-    y += kind === 'h' ? 22 : 20;
-  });
-
-  // Prompt box with the cursor waiting and a suggestion, the way the CLI greets you.
-  const PY = BOX.y + BOX.h + 14, PH = 38;
-  const prompt = `<g class="${show(4.45)}"><rect x="${BOX.x}" y="${PY}" width="${BOX.w}" height="${PH}" rx="6" fill="none" stroke="#575757" stroke-width="1.2"/>
-${t(BOX.x + 14, PY + 24, '>', C.ink, 13.5)}<rect x="${BOX.x + 32}" y="${PY + 12}" width="8.1" height="16" fill="${C.ink}" class="bl"/>
-${t(BOX.x + 44, PY + 24, 'Try "render a storm over open water"', C.dim, 13.5)}</g>
-<g class="${show(4.6)}">${t(BOX.x + 14, PY + PH + 18, '? for shortcuts', C.dim, 12)}</g>`;
-
-  const css = `
-@font-face{font-family:GM;font-weight:500;src:url(data:font/woff2;base64,${mono(500)}) format('woff2')}
-@font-face{font-family:GM;font-weight:700;src:url(data:font/woff2;base64,${mono(700)}) format('woff2')}
-text{font-family:GM,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:500;white-space:pre}
-.d{fill:#4d4d4d}.m{fill:#9b9b9b}.h{fill:#f4f4f4}
-.f{font-size:${ART.size}px;opacity:0;animation:fr ${ART.loop}s step-end infinite}.f0{opacity:1}
-@keyframes fr{0%{opacity:1}${(100 / ART.frames).toFixed(3)}%{opacity:0}100%{opacity:0}}
-.dr{stroke-dasharray:1;animation:dr .8s cubic-bezier(.65,0,.35,1) 3.05s both}@keyframes dr{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
-.bl{animation:bl 1.05s steps(1) infinite}@keyframes bl{50%{opacity:0}}
-${starCss}${c.css()}
-@media (prefers-reduced-motion:reduce){*{animation:none!important}.intro{display:none}}`;
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="A terminal styled like a coding agent CLI. Welcome panel for Leon Lin, Munich, with a spinning ASCII torus knot. About: builds tools for AI coding agents and renders worlds, films and sound in code. Stack: TypeScript, three.js, WebGPU, GLSL, Python.">
-<title>Leon Lin</title>
-<defs><clipPath id="win"><rect x="${L}" y="0" width="${R - L}" height="${H - 4}" rx="12"/></clipPath></defs>
-<style>${css.replace(/\n/g, '')}</style>
-<rect x="${L}" y="0" width="${R - L}" height="${H - 4}" rx="12" fill="${C.screen}"/>
-<g clip-path="url(#win)">
-<g class="intro ${warp}">${stars}</g>
-${panel}
-<g class="${knot}" style="transform:${land};transform-origin:0 0">${art}</g>
-${titlebar}${left}${right}${prompt}
-</g>
-</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="846" height="220" viewBox="0 0 846 220" role="img" aria-labelledby="name">
+<title id="name">Leon Lin, Munich, Germany</title>
+<defs><clipPath id="frame"><rect x="5" y="0" width="836" height="218" rx="16"/></clipPath></defs>
+<style>
+@font-face{font-family:GM;font-weight:500;src:url(data:font/woff2;base64,${mono}) format('woff2')}
+.f{font:500 ${size}px GM,monospace;white-space:pre;opacity:0}
+.first{opacity:1}.d{fill:#934351}.m{fill:#ff744e}.h{fill:#ffdb9d}
+@keyframes spin{0%{opacity:1}${duration}%,100%{opacity:0}}
+@media(prefers-reduced-motion:no-preference){.f{animation:spin ${loop}s step-end infinite}}
+@media(max-width:530px){.name{transform:translate(-23px,-18px) scale(1.2)}.location{transform:translate(-28px,-65px) scale(1.5)}}
+</style>
+<g clip-path="url(#frame)"><rect width="846" height="220" fill="#101013"/>
+<g fill="#ffc59f">${stars}</g>
+<g class="name">${text(BOLD, 'Leon Lin', 47, 118, 72, '#fffaf3', { track: -3.2 })}</g>
+<g class="location"><g transform="translate(49 138)" fill="none" stroke="#bcb8b5" stroke-width="1.7"><path d="M8 18C7 17 1 11.6 1 7.5a7 7 0 1 1 14 0C15 11.6 9 17 8 18Z"/><circle cx="8" cy="7.5" r="2.35"/></g>
+${text(SANS, 'Munich, Germany', 74, 154, 19, '#bcb8b5', { track: -0.3 })}</g>
+<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)})">${art}</g>
+</g></svg>`;
 }
-
-/* ----------------------------------------------------------------- tiles */
 
 async function raw(url) {
   const file = path.join(CACHE, url.replace(/[^a-z0-9.]+/gi, '_').slice(-80));
@@ -294,79 +239,210 @@ async function raw(url) {
 // Each source is { url, page?, crop?: [left, top, width, height], pos? }, scaled to w x h at 2x.
 async function still(src, w, h, quality = 68) {
   let img = sharp(await raw(src.url), src.page !== undefined ? { page: src.page } : {});
-  if (src.crop) img = img.extract({ left: src.crop[0], top: src.crop[1], width: src.crop[2], height: src.crop[3] });
+  if (src.crop)
+    img = img.extract({ left: src.crop[0], top: src.crop[1], width: src.crop[2], height: src.crop[3] });
   img = img.resize(w * 2, h * 2, { fit: 'cover', position: src.pos ?? 'centre' });
   const out = await img.webp({ quality }).toBuffer();
   return `data:image/webp;base64,${out.toString('base64')}`;
 }
 
-const INK = '#0e0e0e', SOFT = '#a3a3a3';
+const INK = '#121216',
+  SOFT = '#b9b9c1';
 
 function star(x, y, r, fill) {
   const pts = [];
   for (let i = 0; i < 10; i++) {
-    const a = -Math.PI / 2 + i * Math.PI / 5, q = i % 2 ? r * 0.45 : r;
+    const a = -Math.PI / 2 + (i * Math.PI) / 5,
+      q = i % 2 ? r * 0.45 : r;
     pts.push(`${(x + q * Math.cos(a)).toFixed(2)},${(y + q * Math.sin(a)).toFixed(2)}`);
   }
   return `<polygon points="${pts.join(' ')}" fill="${fill}"/>`;
 }
 
-// Slideshow inside a tile. `cut` is a hard film cut, otherwise frames dissolve.
-function slideshow(images, w, h, { hold = 3, fade = 0.9, cut = false } = {}) {
-  const n = images.length;
-  const cycle = cut ? hold * n : (hold + fade) * n;
-  let css = '', out = '';
-  images.forEach((img, i) => {
-    const pct = (s) => +(s / cycle * 100).toFixed(3);
-    if (i > 0) {
-      const a = i * (cut ? hold : hold + fade);
-      const start = cut ? a : a - fade;
-      const end = cut ? a + hold : a + hold;
-      const f = cut
-        ? `0%,${pct(a) - 0.001}%{opacity:0}${pct(a)}%,${pct(end) - 0.001}%{opacity:1}${pct(end)}%,100%{opacity:0}`
-        : `0%,${pct(start)}%{opacity:0}${pct(a)}%,${pct(end)}%{opacity:1}${pct(Math.min(end + fade, cycle))}%,100%{opacity:${i === n - 1 ? 1 : 0}}`;
-      css += `@keyframes s${i}{${f}}.s${i}{animation:s${i} ${cycle}s linear infinite}`;
+function slideshow(images, w, h, hold) {
+  // Leave the opening image in place. Subsequent images fade over it in turn.
+  const length = images.length * hold;
+  const pct = (t) => ((100 * t) / length).toFixed(3) + '%';
+  return images
+    .map((image, i) => {
+      const start = i * hold,
+        end = start + hold;
+      const fade = Math.min(hold / 4, 0.6);
+      const css = i
+        ? `<style>
+@keyframes frame${i}{0%,${pct(start - fade)}{opacity:0}${pct(start)},${pct(i === images.length - 1 ? end - fade : end)}{opacity:1}${pct(i === images.length - 1 ? end : end + fade)}{opacity:0}}
+.slide${i}{opacity:0;animation:frame${i} ${length}s linear infinite}</style>`
+        : '';
+      return `${css}<image class="slide${i}" href="${image}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice"/>`;
+    })
+    .join('');
+}
+
+function checkTree(w, h) {
+  // The unlazy tree reads from the leaves back to the original task.
+  const node = (
+    x,
+    y,
+    delay,
+  ) => `<g transform="translate(${x} ${y})"><circle r="9" fill="#192d2c" stroke="#538c79"/>
+<g class="tick" style="animation-delay:${delay}s"><circle r="9" fill="#85ebbc"/><path d="M-4 0l2.7 2.8L4 -3" fill="none" stroke="#12322c" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/></g></g>`;
+  const edge = (x1, y1, x2, y2) =>
+    `<path d="M${x1} ${y1}C${x1} ${(y1 + y2) / 2} ${x2} ${(y1 + y2) / 2} ${x2} ${y2}" fill="none" stroke="#609783" stroke-width="1.5"/>`;
+  let edges = '',
+    nodes = '';
+  for (let i = 0; i < 3; i++) {
+    const x = w / 2 + (i - 1) * 84;
+    edges += edge(w / 2, 20, x, h / 2);
+    for (let j = 0; j < 2; j++) {
+      const px = x + (j ? 19 : -19);
+      edges += edge(x, h / 2, px, h - 20);
+      nodes += node(px, h - 20, i * 0.28 + j * 0.14);
     }
-    out += `<image href="${img}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice"${i ? ` class="s${i}"` : ''}/>`;
+    nodes += node(x, h / 2, 1 + i * 0.2);
+  }
+  return `<style>@keyframes check{0%,10%,93%,100%{opacity:0}15%,88%{opacity:1}}.tick{animation:check 7s both infinite}</style>
+<rect width="${w}" height="${h}" fill="#101d1e"/>${edges}${nodes}${node(w / 2, 20, 1.8)}`;
+}
+
+async function project({ repo, name, desc, big = false, images, hold = 3.2, art }) {
+  const w = big ? 423 : 282,
+    h = big ? 206 : 172,
+    tw = w - 10,
+    th = h - 4;
+  const ih = th - (big ? 62 : 59),
+    x = big ? 16 : 14,
+    size = big ? 22 : 18;
+  const id = repo ?? 'demos';
+  const stars = repo ? await milestone(repo) : null;
+  const label = stars ? `${name}. ${desc}. ${stars} GitHub stars.` : `${name}. ${desc}.`;
+  let picture;
+  if (art) picture = art(tw, ih);
+  else {
+    const stills = await Promise.all(images.map((src) => still(src, tw, ih, src.quality ?? 76)));
+    picture = slideshow(stills, tw, ih, hold);
+  }
+  const stat = stars ?? 'leonlin.de';
+  const right = tw - x;
+  const start = right - width(BOLD, stat, 14);
+  if (width(BOLD, name, size) + x > start - 22 || width(SANS, desc, 13.5) > tw - x * 2)
+    throw new Error(`Label too wide on ${id}`);
+  const baseline = ih + 25;
+  const mobileSize = big ? 30 : 26;
+  write(
+    `tile-${id}.svg`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-labelledby="name">
+<title id="name">${esc(label)}</title>
+<defs><clipPath id="card"><rect width="${tw}" height="${th}" rx="14"/></clipPath></defs>
+<style>.small{display:none}@media(max-width:${big ? 300 : 216}px){.small{display:inline}.full{display:none}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}</style>
+<g transform="translate(5 0)" clip-path="url(#card)"><rect width="${tw}" height="${th}" fill="${INK}"/>${picture}
+<g class="full">
+${text(BOLD, name, x, baseline, size, '#f8f8fb', { track: -0.35 })}
+${text(SANS, desc, x, ih + 46, 13.5, SOFT)}
+${stars ? star(start - 11, baseline - 5.5, 6.2, '#ffd28c') : ''}
+${text(BOLD, stat, right, baseline - 0.5, 14, '#e8e8ec', { anchor: 'end' })}</g>
+<g class="small">${text(BOLD, repo === 'tastecode' ? 'Syntax' : name, tw / 2, ih + 39, mobileSize, '#fff', { anchor: 'middle', track: -0.4 })}</g></g></svg>`,
+  );
+}
+
+const write = (name, svg) => {
+  const clean = svg.replace(/\n/g, '');
+  fs.writeFileSync(path.join(OUT, name), clean);
+  console.log(name.padEnd(28), `${(Buffer.byteLength(clean) / 1024).toFixed(0)} KB`);
+};
+
+async function build() {
+  write('hero.svg', hero());
+
+  const work = (file) => `${RAW}/leons-demos/main/public/work/${file}`;
+  const poster = (id) => ({ url: `${RAW}/leons-demos/main/public/demos/posters/${id}.webp` });
+  await project({
+    repo: 'taste-skill',
+    name: 'Taste Skill',
+    big: true,
+    desc: 'Design and test websites with a coding agent',
+    images: ['late-rally', 'tracewell', 'rimshot', 'haus-august'].map((file) => ({
+      url: `${RAW}/taste-skill/main/examples/v2.6/launch/${file}.webp`,
+      pos: 'top',
+    })),
   });
-  return { css, out };
+  await project({
+    repo: 'cinetic',
+    name: 'Cinetic Studio',
+    big: true,
+    hold: 2.6,
+    desc: 'Turn a brief into a film you can edit in code',
+    images: [
+      poster('2133244776971698626'),
+      ...[36, 24, 55].map((page) => ({
+        url: `${RAW}/cinetic/media/cinetic-v3-launch.gif`,
+        page,
+      })),
+    ],
+  });
+  await project({
+    repo: 'earshot',
+    name: 'earshot',
+    desc: 'Make and analyze sound effects',
+    images: [
+      [1, 0],
+      [2, 0],
+      [3, 1],
+      [0, 2],
+    ].map(([c, r]) => ({
+      url: `${RAW}/earshot/main/docs/media/launch_frames.png`,
+      crop: [c * 483 + 2, Math.round(r * 272.67) + 2, 479, 268],
+    })),
+    hold: 2.8,
+  });
+  await project({
+    repo: 'unlazy',
+    name: 'unlazy',
+    desc: 'Run checks before calling it done',
+    art: checkTree,
+  });
+  await project({
+    repo: 'cook',
+    name: 'cook',
+    desc: 'Match a visual reference in code',
+    hold: 3.1,
+    images: [0, 800].map((left) => ({
+      url: `${RAW}/athenaion/main/media/reference_vs_render.jpg`,
+      crop: [left, 1800, 800, 450],
+    })),
+  });
+  await project({
+    repo: 'tastecode',
+    name: 'Syntax (TasteCode)',
+    desc: 'Work with multiple coding agents',
+    images: [{ url: work('tastecode-app.webp'), crop: [0, 350, 848, 340], quality: 85 }],
+  });
+  await project({
+    repo: 'sable',
+    name: 'Sable',
+    desc: 'Steer agents from your phone',
+    images: [{ url: `${RAW}/sable/main/docs/home.png`, crop: [720, 552, 1920, 770], quality: 85 }],
+  });
+  await project({
+    name: 'Demos',
+    desc: '3D worlds, games and short films',
+    hold: 4,
+    images: [
+      poster('2132279413462974506'),
+      poster('2131699257438540273'),
+      { url: `${RAW}/open-water/main/media/golden-hour.jpg` },
+    ],
+  });
 }
 
-function tile({ w, h, plate, name, desc, right, sub, title, big }) {
-  return ({ css = '', art }) => {
-    const gx = 5, tw = w - gx * 2, th = h - 4, ih = th - plate;
-    const nameSize = big ? 21 : 16.5, descSize = big ? 13.5 : 12.5, pad = big ? 16 : 13;
-    const y1 = ih + (big ? 25 : 22), y2 = ih + (big ? 44 : 40);
-    const rx = tw - pad;
-    let side = '';
-    if (right?.star) {
-      const s = width(BOLD, right.star, nameSize - 3);
-      side += text(BOLD, right.star, rx, y1 - 0.5, nameSize - 3, '#fff', { anchor: 'end' }) + star(rx - s - 9, y1 - 5.5, 5.6, '#fff');
-    } else if (right?.label) {
-      side += text(SANS, right.label, rx, y1 - 0.5, descSize, SOFT, { anchor: 'end' });
-    }
-    if (sub) side += text(SANS, sub, rx, y2, descSize, SOFT, { anchor: 'end' });
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${title}">
-<title>${title}</title><defs><clipPath id="c"><rect width="${tw}" height="${th}" rx="14"/></clipPath></defs>
-<style>${css}@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style>
-<g transform="translate(${gx} 0)" clip-path="url(#c)"><rect width="${tw}" height="${th}" fill="${INK}"/>${art(tw, ih)}
-${text(BOLD, name, pad, y1, nameSize, '#fff', { track: -0.2 })}${text(SANS, desc, pad, y2, descSize, SOFT)}${side}</g>
-</svg>`;
-  };
-}
-
-/* -------------------------------------------------------------- sponsors */
-
-function logoData(file, mime) {
-  return `data:${mime};base64,${fs.readFileSync(file).toString('base64')}`;
-}
-
+// Keep the sponsor artwork independent of project rebuilds.
 const chipTones = (theme) => (theme === 'dark' ? ['#efebe2', '#a8a49b'] : ['#0a0a0a', '#5c5c5c']);
 
 // Five chips sit on one line under the 844-wide lead, so each is 168.
 async function sponsorChip({ name, desc, logo, title }, theme) {
   const [ink, soft] = chipTones(theme);
-  const w = 168, h = 52;
+  const w = 168,
+    h = 52;
   const nameX = 54;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${title}">
 <title>${title}</title><defs><clipPath id="c"><rect x="4" y="4" width="44" height="44" rx="11"/></clipPath></defs>
@@ -378,9 +454,11 @@ ${text(BOLD, name, nameX, 24, 14.5, ink)}${text(SANS, desc, nameX, 41, 12, soft)
 // Splits a line into two of near equal width.
 function balance(f, s, size) {
   const words = s.split(' ');
-  let best = [s, ''], widest = Infinity;
+  let best = [s, ''],
+    widest = Infinity;
   for (let i = 1; i < words.length; i++) {
-    const a = words.slice(0, i).join(' '), b = words.slice(i).join(' ');
+    const a = words.slice(0, i).join(' '),
+      b = words.slice(i).join(' ');
     const m = Math.max(width(f, a, size), width(f, b, size));
     if (m < widest) [best, widest] = [[a, b], m];
   }
@@ -391,7 +469,8 @@ function balance(f, s, size) {
 // line in full on two lines.
 function sponsorLead({ name, desc, logo }, theme) {
   const [ink, soft] = chipTones(theme);
-  const w = 844, h = 84;
+  const w = 844,
+    h = 84;
   const nameX = 5 + 60 + 16;
   const [a, b] = balance(SANS, desc, 13.5);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${desc}">
@@ -401,89 +480,82 @@ ${text(BOLD, name, nameX, 31, 19, ink, { track: -0.2 })}${text(SANS, a, nameX, 5
 </svg>`;
 }
 
-/* ------------------------------------------------------------------ main */
-
-const write = (name, svg) => {
-  const clean = svg.replace(/\n/g, '');
-  fs.writeFileSync(path.join(OUT, name), clean);
-  console.log(name.padEnd(28), `${(Buffer.byteLength(clean) / 1024).toFixed(0)} KB`);
-};
-
-write('hero.svg', hero());
-
-const work = (f) => `${RAW}/leons-demos/main/public/work/${f}`;
-const BIG = { w: 423, h: 192, plate: 58, big: true };
-const SMALL = { w: 211, h: 140, plate: 54, big: false };
-const IMG_BIG = [BIG.w - 10, BIG.h - 4 - BIG.plate];
-const IMG_SMALL = [SMALL.w - 10, SMALL.h - 4 - SMALL.plate];
-
-// Taste Skill: three real pages it built, dissolving.
-{
-  const frames = await Promise.all(['taste-nachtschicht.webp', 'taste-roast.webp', 'taste-storefront.webp'].map((f) => still({ url: work(f), pos: 'top' }, ...IMG_BIG, 66)));
-  const s = slideshow(frames, ...IMG_BIG, { hold: 3.2 });
-  write('tile-taste-skill.svg', tile({ ...BIG, name: 'Taste Skill', desc: 'Anti-slop frontend rules for AI agents', right: { star: STATS.taste }, sub: 'tasteskill.dev', title: `Taste Skill, anti-slop frontend rules for AI agents. ${STATS.taste} stars. tasteskill.dev` })({ css: s.css, art: () => s.out }));
+function compactLead({ name, desc, logo }) {
+  const size = 12.5;
+  const lines = [''];
+  for (const word of desc.split(' ')) {
+    const next = `${lines.at(-1)} ${word}`.trim();
+    if (width(SANS, next, size) > 278) lines.push(word);
+    else lines[lines.length - 1] = next;
+  }
+  const height = 37 + 17 * lines.length;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="344" height="${height}" viewBox="0 0 344 ${height}" role="img" aria-labelledby="label">
+<title id="label">${esc(desc)}</title>
+<style>@media (prefers-color-scheme:dark){.brand{fill:#efebe2}.body{fill:#bfbab2}}</style>
+<image href="${logo.any}" x="5" y="9" width="44" height="44"/>
+${text(BOLD, name, 60, 25, 16, '#0a0a0a', { cls: 'brand' })}
+${lines.map((s, i) => text(SANS, s, 60, 44 + i * 17, size, '#5c5c5c', { cls: 'body' })).join('')}
+</svg>`;
 }
 
-// TasteCode: the app's sidebar, one project's chats run by Claude Code, Codex and Grok.
-{
-  const f = await still({ url: work('tastecode-app.webp'), crop: [0, 352, 880, 303] }, ...IMG_BIG, 80);
-  write('tile-tastecode.svg', tile({ ...BIG, name: 'TasteCode', desc: 'A new home for your coding agents', right: { star: STATS.tastecode }, sub: 'tastecode.dev', title: `TasteCode, a new home for your coding agents. ${STATS.tastecode} stars. tastecode.dev` })({ art: (w, h) => `<image href="${f}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice"/>` }));
-}
-
-// earshot: frames from the launch film, cut like the film.
-{
-  const url = `${RAW}/earshot/main/docs/media/launch_frames.png`;
-  const cell = (c, r) => ({ url, crop: [c * 483 + 2, Math.round(r * 272.67) + 2, 479, 268] });
-  const frames = await Promise.all([cell(1, 0), cell(2, 0), cell(3, 1), cell(0, 2), cell(2, 2)].map((x) => still(x, ...IMG_SMALL, 62)));
-  const s = slideshow(frames, ...IMG_SMALL, { hold: 1.4, cut: true });
-  write('tile-earshot.svg', tile({ ...SMALL, name: 'earshot', desc: 'Ears for coding agents', right: { star: STATS.earshot }, title: `earshot, ears for coding agents. ${STATS.earshot} stars.` })({ css: s.css, art: () => s.out }));
-}
-
-// cinetic: a launch film it directed.
-{
-  const url = `${RAW}/cinetic/media/kiln-launch-teaser.gif`;
-  const frames = await Promise.all([12, 61, 111, 148, 185].map((page) => still({ url, page }, ...IMG_SMALL, 62)));
-  const s = slideshow(frames, ...IMG_SMALL, { hold: 1.4, cut: true });
-  write('tile-cinetic.svg', tile({ ...SMALL, name: 'cinetic', desc: 'Launch films from code', right: { star: STATS.cinetic }, title: `cinetic, launch films from code. ${STATS.cinetic} stars.` })({ css: s.css, art: () => s.out }));
-}
-
-// cook: the reference and what the agent rendered, wiped across each other.
-{
-  const url = `${RAW}/athenaion/main/media/reference_vs_render.jpg`;
-  const row = 450 * 4; // Parthenon front, the fifth pair
-  const ref = await still({ url, crop: [0, row, 800, 450] }, ...IMG_SMALL, 62);
-  const ren = await still({ url, crop: [800, row, 800, 450] }, ...IMG_SMALL, 62);
-  const [w, h] = IMG_SMALL;
-  const vals = `0;0;${w};${w};0`, times = '0;.12;.5;.62;1', spl = '.7 0 .2 1;.7 0 .2 1;.7 0 .2 1;.7 0 .2 1';
-  const art = () => `<image href="${ref}" width="${w}" height="${h}"/><clipPath id="w"><rect width="0" height="${h}"><animate attributeName="width" dur="7s" repeatCount="indefinite" calcMode="spline" values="${vals}" keyTimes="${times}" keySplines="${spl}"/></rect></clipPath><image href="${ren}" width="${w}" height="${h}" clip-path="url(#w)"/><rect width="2" height="${h}" fill="#fff"><animate attributeName="x" dur="7s" repeatCount="indefinite" calcMode="spline" values="${vals}" keyTimes="${times}" keySplines="${spl}"/></rect>`;
-  write('tile-cook.svg', tile({ ...SMALL, name: 'cook', desc: 'A target, a bar and time', right: { label: 'new' }, title: 'cook, give your agent a target, a bar and time. An AI reference image wipes into the render it built.' })({ art }));
-}
-
-// Demos: worlds rendered from code, no assets.
-{
-  const sources = [
-    `${RAW}/open-water/main/media/golden-hour.jpg`,
-    `${RAW}/procedural-fire/main/docs/preview.jpg`,
-    `${RAW}/golden-temple/main/docs/images/hero.jpg`,
-    `${RAW}/napali/main/media/04_valley.jpg`,
-    `${RAW}/athenaion/main/media/shot1.jpg`,
+async function buildSponsors() {
+  const S = `${RAW}/taste-skill/main/assets/sponsors`;
+  const svgLogo = async (f) =>
+    `data:image/svg+xml;base64,${(await raw(`${S}/${f}`)).toString('base64')}`;
+  const pngLogo = async (f) =>
+    `data:image/png;base64,${(
+      await sharp(await raw(`${S}/${f}`))
+        .resize(96, 96, { fit: 'contain', background: '#ffffff' })
+        .png()
+        .toBuffer()
+    ).toString('base64')}`;
+  const sponsors = [
+    {
+      id: 'interfaces',
+      name: 'interfaces.dev',
+      desc: 'Design magazine',
+      title: 'interfaces.dev, a design engineering magazine',
+      logo: { any: await pngLogo('interfaces-dev-icon.webp') },
+    },
+    {
+      id: 'reactbits',
+      name: 'React Bits',
+      desc: 'React components',
+      title: 'React Bits, animated React components',
+      logo: {
+        light: await svgLogo('reactbits-icon-light.svg'),
+        dark: await svgLogo('reactbits-icon-dark.svg'),
+      },
+    },
+    {
+      id: 'imgly',
+      name: 'IMG.LY',
+      desc: 'Creative SDKs',
+      title: 'IMG.LY, creative editing SDKs',
+      logo: { any: await svgLogo('imgly-logo.svg') },
+    },
+    {
+      id: 'sentdm',
+      name: 'Sent.dm',
+      desc: 'Messaging API',
+      title: 'Sent.dm, messaging API for SMS, WhatsApp and RCS',
+      logo: { any: await pngLogo('sentdm.png') },
+    },
   ];
-  const frames = await Promise.all(sources.map((url) => still({ url }, ...IMG_SMALL, 62)));
-  const s = slideshow(frames, ...IMG_SMALL, { hold: 2.2, fade: 0.8 });
-  write('tile-demos.svg', tile({ ...SMALL, name: 'Demos', desc: 'Worlds and films from code', right: { label: 'leonlin.de' }, title: 'Demos, worlds and films rendered from code. leonlin.de' })({ css: s.css, art: () => s.out }));
+  for (const s of sponsors)
+    for (const theme of ['light', 'dark'])
+      write(`sponsor-${s.id}-${theme}.svg`, await sponsorChip(s, theme));
+  // SerpApi's line is theirs, word for word.
+  const lead = {
+    id: 'serpapi',
+    name: 'SerpApi',
+    desc: "SerpApi is the world's leading provider of search data, pioneering APIs that turn search engine results into structured, developer-ready information.",
+    logo: { any: await svgLogo('serpapi-icon.svg') },
+  };
+  for (const theme of ['light', 'dark'])
+    write(`sponsor-${lead.id}-${theme}.svg`, sponsorLead(lead, theme));
+  write('sponsor-serpapi-compact.svg', compactLead(lead));
 }
 
-// Sponsors.
-const S = `${RAW}/taste-skill/main/assets/sponsors`;
-const svgLogo = async (f) => `data:image/svg+xml;base64,${(await raw(`${S}/${f}`)).toString('base64')}`;
-const pngLogo = async (f) => `data:image/png;base64,${(await sharp(await raw(`${S}/${f}`)).resize(96, 96, { fit: 'contain', background: '#ffffff' }).png().toBuffer()).toString('base64')}`;
-const sponsors = [
-  { id: 'interfaces', name: 'interfaces.dev', desc: 'Design magazine', title: 'interfaces.dev, a design engineering magazine', logo: { any: await pngLogo('interfaces-dev-icon.webp') } },
-  { id: 'reactbits', name: 'React Bits', desc: 'React components', title: 'React Bits, animated React components', logo: { light: await svgLogo('reactbits-icon-light.svg'), dark: await svgLogo('reactbits-icon-dark.svg') } },
-  { id: 'imgly', name: 'IMG.LY', desc: 'Creative SDKs', title: 'IMG.LY, creative editing SDKs', logo: { any: await svgLogo('imgly-logo.svg') } },
-  { id: 'sentdm', name: 'Sent.dm', desc: 'Messaging API', title: 'Sent.dm, messaging API for SMS, WhatsApp and RCS', logo: { any: await pngLogo('sentdm.png') } },
-];
-for (const s of sponsors) for (const theme of ['light', 'dark']) write(`sponsor-${s.id}-${theme}.svg`, await sponsorChip(s, theme));
-// SerpApi's line is theirs, word for word.
-const lead = { id: 'serpapi', name: 'SerpApi', desc: "SerpApi is the world's leading provider of search data, pioneering APIs that turn search engine results into structured, developer-ready information.", logo: { any: await svgLogo('serpapi-icon.svg') } };
-for (const theme of ['light', 'dark']) write(`sponsor-${lead.id}-${theme}.svg`, sponsorLead(lead, theme));
+if (process.argv.includes('--sponsors')) await buildSponsors();
+else await build();
